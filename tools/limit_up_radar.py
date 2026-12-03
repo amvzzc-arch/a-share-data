@@ -37,15 +37,18 @@ WATCH = {
 PRICE_MAX = 48.0
 # 中军涨幅提醒档位（%）
 WATCH_PCT = [2.0, 5.0, 7.0, 9.8]
-# ⑦ 黑名单（永不提示：违纪/退市风险/停牌核查，可自行追加）
-BLACKLIST = {"600792", "002285", "600825", "002585", "000021", "000733", "002185", "002402", "603162", "002535", "603278"}  # 002535林州重机2026-10被证监会立案+虚假记载处罚告知永久拉黑；603278纯情绪高标（异动自查无实控人，只看不碰）
+# ⑦ 黑名单（只放硬雷：ST/立案进行时/净资产负/强退；2026-11-27 v6 口径，历史结案票移出）
+BLACKLIST = {"600792", "002285", "600825", "002585", "000021", "000733", "002185", "002402", "603162"}  # 待人工复核的历史票
+# 风险观察（非黑名单：处罚结案/五年重犯，资格保留、只标注，做不做由周期分类决定）
+RISK_WATCH = {"002535"}  # 林州重机：2026-11-11 处罚决定书已落地、未触及强退、内控闭环
+# 002086东方海洋（历史处罚已结案）、603278大业股份（无造假立案）均恢复正常候选
 # ============================================================
 
 # ==================== 轨3 v2.0·拐点接力（2026-10-27 拍板）硬红线/评分常量 ====================
 GENE_WINDOW = 120      # 涨停基因窗口：近半年≈120个交易日
 GENE_MIN = 3           # 近半年涨停≥3次（新主线首日硬催化/跨年妖胚豁免，脚本单列待判）
-LTSZ_MIN = 20.0        # 流通市值下限（亿），仅轨3
-LTSZ_MAX = 100.0       # 流通市值上限（亿），仅轨3
+LTSZ_MIN = 20.0        # 流通市值下限（亿）
+LTSZ_MAX = 200.0       # 流通市值上限（亿，v6 改200；100以上降档从严）
 FUND_AMT_MIN = 10.0    # 封单额≥当日成交额10%（强）
 FBT_DEADLINE = 110000  # 当日首板须11:00前封死（13:00后走附录A，不进一进二）
 YIZI_FBT = 93000       # 集合竞价/9:30开盘即封死=一字板
@@ -354,8 +357,9 @@ def em_index_dates(n=25):
         return []
 
 
-def last_trade_date():
-    """最近一个已收盘交易日 YYYYMMDD（东财指数日K为主；收盘后=今天，盘前=昨天）。"""
+def last_trade_date(fallback_today=True):
+    """最近一个已收盘交易日 YYYYMMDD（东财指数日K为主；收盘后=今天，盘前=昨天）。
+    fallback_today=False 时指数源全失败返回 None，供日K新鲜度校验，避免周末/节假日误判。"""
     ds = em_index_dates(10)
     if ds:
         return ds[-1]
@@ -369,19 +373,83 @@ def last_trade_date():
         ks = node.get("day") or node.get("qfqday") or []
         return ks[-1][0].replace("-", "")
     except Exception:
-        return today_str()
+        return today_str() if fallback_today else None
+
+
+_NEED_DAY_CACHE = {"d": None, "ts": 0.0}
+
+
+def _qt_index_day():
+    """腾讯行情指数时间戳(sh000001 f30=YYYYMMDDHHMMSS)，轻量稳定的最近交易日第三源。"""
+    try:
+        txt = http_get("https://qt.gtimg.cn/q=sh000001", gbk=True, timeout=8)
+        f = txt.split("~")
+        if len(f) > 30 and f[30] and len(f[30]) >= 8 and f[30][:8].isdigit():
+            return f[30][:8]
+    except Exception:
+        return None
+    return None
+
+
+def expected_last_day(ttl=120.0):
+    """当前个股日K应覆盖到的最近交易日 YYYY-MM-DD。
+    三级来源：东财指数日K→腾讯指数日K→腾讯行情时间戳；全失败返回 None（_is_fresh 走自然日兜底）。"""
+    now = time.time()
+    if _NEED_DAY_CACHE["ts"] and now - _NEED_DAY_CACHE["ts"] < ttl:
+        return _NEED_DAY_CACHE["d"]
+    ymd = last_trade_date(fallback_today=False) or _qt_index_day()
+    d = ("%s-%s-%s" % (ymd[:4], ymd[4:6], ymd[6:8])) if ymd and len(ymd) == 8 else None
+    _NEED_DAY_CACHE["d"] = d
+    _NEED_DAY_CACHE["ts"] = now
+    return d
+
+
+def _rows_last_date(rows):
+    return rows[-1]["date"] if rows else ""
+
+
+def _is_fresh(rows, need, max_lag_days=4):
+    """日K是否新鲜。有交易日历按末日>=最近交易日；日历不可得时用自然日滞后兜底
+    （<=4天覆盖普通周末；长假可能误判为陈旧，但只会多触发一次同口径腾讯校验，无副作用）。"""
+    if not rows:
+        return False
+    last = _rows_last_date(rows)
+    if need:
+        return last >= need
+    try:
+        ld = datetime.datetime.strptime(last, "%Y-%m-%d").date()
+        return (datetime.date.today() - ld).days <= max_lag_days
+    except Exception:
+        return True
+
+
+def _pick_fresh(em_rows, tx_rows, need):
+    """同复权口径下在东财/腾讯间选最新鲜的一组；都不新鲜时按(末日,根数)选优。
+    返回 (rows, source_tag)。禁止跨复权口径拼接价格。"""
+    em_ok, tx_ok = _is_fresh(em_rows, need), _is_fresh(tx_rows, need)
+    if tx_ok and (not em_ok or _rows_last_date(tx_rows) > _rows_last_date(em_rows)):
+        return tx_rows, "tx"
+    if em_ok:
+        return em_rows, "em"
+    em_key = (_rows_last_date(em_rows), len(em_rows or []))
+    tx_key = (_rows_last_date(tx_rows), len(tx_rows or []))
+    if tx_key > em_key:
+        return tx_rows, "tx-stale"
+    return em_rows, "em-stale"
 
 
 def em_daily(code, fqt=0, n=250):
     """东财日K（push2his，主源）：fqt=0不复权/1前复权；返回 [{date,o,c,h,l,v(手)}...] 时间正序。
-    与涨停池同源、稳定不封IP；内存+文件缓存（自然日），网络失败回退旧缓存兜底。"""
-    tag = "em%d" % fqt
+    与涨停池同源、稳定不封IP；内存+文件缓存（自然日），网络失败回退旧缓存兜底。
+    tag 带 n，避免小根数调用用短序列覆盖基因/年涨幅所需的长序列缓存。"""
+    tag = "em%d_n%d" % (fqt, n)
     ck = (code, tag)
     if ck in DAILY_BFQ_CACHE:
         return DAILY_BFQ_CACHE[ck]
     today = datetime.datetime.now().strftime("%Y%m%d")
+    need = expected_last_day()
     fc, fday = _kfile_load(code, tag)
-    if fc and fday == today:
+    if fc and fday == today and _is_fresh(fc, need):
         DAILY_BFQ_CACHE[ck] = fc
         return fc
     secid = ("1." if code[0] == "6" else "0.") + code
@@ -402,7 +470,9 @@ def em_daily(code, fqt=0, n=250):
                     continue
             if out:
                 out = out[-n:]
-                _kfile_save(code, tag, out, today)
+                # 只有覆盖最近交易日才标记为“今日缓存”；源延迟缺当日时以数据末日存，允许后续刷新
+                _save_day = today if _is_fresh(out, need) else _rows_last_date(out).replace("-", "")
+                _kfile_save(code, tag, out, _save_day)
                 break
         except Exception as e:
             if attempt < 2 and "501" in str(e):
@@ -425,8 +495,9 @@ def _tx_daily(code, n, adjust, days_back):
     if ck in DAILY_BFQ_CACHE:
         return DAILY_BFQ_CACHE[ck]
     today = datetime.datetime.now().strftime("%Y%m%d")
+    need = expected_last_day()
     fc, fday = _kfile_load(code, tag)
-    if fc and fday == today:
+    if fc and fday == today and _is_fresh(fc, need):
         DAILY_BFQ_CACHE[ck] = fc
         return fc
     q = ("sh" if code[0] == "6" else "sz") + code
@@ -464,20 +535,33 @@ def _tx_daily(code, n, adjust, days_back):
 
 
 def tencent_daily(code, n=30):
-    """前复权日K（板前动作用）：东财主源、腾讯兜底。返回 [{date,o,c,h,l,v(手)}...] 时间正序。"""
-    rows = em_daily(code, 1, n)
-    if rows:
-        return rows
-    return _tx_daily(code, n, "qfq", 120)
+    """前复权日K（板前动作用）：东财主源、腾讯兜底，按末日新鲜度选源。"""
+    need = expected_last_day()
+    em_rows = em_daily(code, 1, n)
+    if _is_fresh(em_rows, need):
+        return em_rows
+    tx_rows = _tx_daily(code, n, "qfq", 120)
+    rows, src = _pick_fresh(em_rows, tx_rows, need)
+    if not _is_fresh(rows, need):
+        log("前复权日K可能缺当日(停牌/源延迟)", code, "need", need,
+            "em", _rows_last_date(em_rows), "tx", _rows_last_date(tx_rows), "use", src)
+    return rows or []
 
 
 def daily_bfq(code, n=250):
     """【不复权】日K（涨停基因/近一年涨幅必须用不复权，否则除权后历史涨停失真）：
-    东财主源、腾讯兜底；返回 [{date,o,c,h,l,v}...] 时间正序，约 n 根（默认一年）。"""
-    rows = em_daily(code, 0, n)
-    if rows:
-        return rows
-    return _tx_daily(code, n, "bfq", 400)
+    东财主源、腾讯兜底；东财失败、回退旧缓存或缺最近交易日时，自动用腾讯不复权日K选新。
+    返回 [{date,o,c,h,l,v}...] 时间正序，约 n 根（默认一年）。"""
+    need = expected_last_day()
+    em_rows = em_daily(code, 0, n)
+    if _is_fresh(em_rows, need):
+        return em_rows
+    tx_rows = _tx_daily(code, n, "bfq", 400)
+    rows, src = _pick_fresh(em_rows, tx_rows, need)
+    if not _is_fresh(rows, need):
+        log("不复权日K可能缺当日(停牌/源延迟)", code, "need", need,
+            "em", _rows_last_date(em_rows), "tx", _rows_last_date(tx_rows), "use", src)
+    return rows or []
 
 
 def limit_up_gene(code, limit_date=None):
@@ -1033,12 +1117,15 @@ class Radar:
             self.analyze_watch(baseline=False)
 
 
+COMP_DECISION = 56  # 80分制决策线（对应v6 100分制70线：70×0.8）；低于此线杂毛不进观察池
+
+
 def collect_first_boards(date):
-    """轨3 v2.0·拐点接力：收集当日主板首板（主板60/00/003、价≤48）。
-    硬红线：流通市值20-100亿、成交≥1亿、11:00前封死、非一字/无量秒板、板块≥2只、
+    """v6 新周期一进二：收集当日主板首板（主板60/00/003、价≤48）。
+    硬红线：流通20-200亿、成交≥1亿、11:00前封死、非一字/无量秒板、板块≥2只、
            炸板≤2、近一年涨幅<400%、非黑名单；不看PE/净利润、板前不硬否决。
-    涨停基因近半年≥3为硬红线，未达标但其余全过者单列 exempt（新主线首日硬催化/跨年妖胚豁免，人工确认）。
-    打分：封板40 + 板块25 + 板前15（竞价20次日9:25补），满分80。
+    涨停基因近半年≥3为硬红线，未达标但其余全过者单列 exempt（新主线首日/跨年妖胚豁免，人工确认）。
+    打分：封板40 + 板块25 + 板前15（竞价20次日9:25补），满分80；综合<56 按杂毛剔除、不进池不显示。
     返回 (cand, exempt, drop, stat)。"""
     zt = em_pool("zt", date)
     zb = em_pool("zb", date)
@@ -1076,7 +1163,7 @@ def collect_first_boards(date):
         if price <= 0 or price > PRICE_MAX:
             reasons.append("股价>%g" % PRICE_MAX)
         if ltsz < LTSZ_MIN or ltsz > LTSZ_MAX:
-            reasons.append("流通%.0f亿超20-100" % ltsz)
+            reasons.append("流通%.0f亿超20-200" % ltsz)
         if amt < 1.0:
             reasons.append("成交<1亿")
         if fbt > FBT_DEADLINE:
@@ -1113,15 +1200,22 @@ def collect_first_boards(date):
         pscore = round((pre["pre"] or 0) * 0.15, 1) if pre["pre"] is not None else 0
         row["pscore"] = pscore
         dg = []
+        if ltsz > 100:
+            dg.append("流通%.0f亿>100从严" % ltsz)
         if zbc == 2:
             dg.append("炸2次降档")
         if fr < FUND_AMT_MIN:
             dg.append("封单%.0f%%<10%%" % fr)
         if pre["pre"] is not None and pre["pre"] < 45:
             dg.append("板前%d裸拉" % pre["pre"])
+        if c in RISK_WATCH:
+            dg.append("风险观察(历史结案)")
         row["downgrade"] = dg
         row["comp"] = round(seal + bscore + pscore, 1)
-        if not gene["hit"]:
+        if row["comp"] < COMP_DECISION:
+            row["reasons"] = ["综合%g<%d杂毛" % (row["comp"], COMP_DECISION)]
+            drop.append(row)
+        elif not gene["hit"]:
             row["reasons"] = ["基因%d次(需新主线首日/妖胚豁免)" % gene["count"]]
             exempt.append(row)
         else:
@@ -1135,7 +1229,7 @@ def cmd_rank(push_too=True, date=None):
     date = date or last_trade_date()
     cand, exempt, drop, stat = collect_first_boards(date)
     relay = relay_sentiment(date)
-    L = ["📋 一进二候选·拐点接力 v2.0（%s-%s 首板）" % (date[4:6], date[6:8]),
+    L = ["📋 一进二候选·v6 总龙跟随（%s-%s 首板）" % (date[4:6], date[6:8]),
          "涨停%d 炸板率%.0f%% ｜ 合格%d只 基因豁免待判%d只"
          % (stat["zt"], stat["zbr"], len(cand), len(exempt))]
     if relay.get("n"):
@@ -1146,8 +1240,8 @@ def cmd_rank(push_too=True, date=None):
     elif relay.get("note"):
         L.append("【接力情绪】" + relay["note"])
     if cand:
-        L.append("【✅可打·封板40+板块25+板前15，竞价20明早补，前5】")
-        for i, r in enumerate(cand[:5], 1):
+        L.append("【✅可打·封板40+板块25+板前15，竞价20明早补，全部合格】")
+        for i, r in enumerate(cand, 1):
             p, sd = r["pre"], r["sd"]
             pv = p["pre"] if p["pre"] is not None else 0
             dg = ("｜降档:" + "/".join(r["downgrade"])) if r["downgrade"] else ""
@@ -1175,7 +1269,7 @@ def cmd_rank(push_too=True, date=None):
     msg = "\n".join(L)
     print(msg)
     if push_too:
-        push("📋一进二候选v2.0（%s）" % date[4:], "\n".join(L[1:]))
+        push("📋一进二候选v6（%s）" % date[4:], "\n".join(L[1:]))
     return cand, exempt, drop
 
 
@@ -1233,7 +1327,7 @@ def main():
         r.tick()
         return
     if "--rank" in sys.argv:
-        log("收盘一进二候选排序（轨3 v2.0 拐点接力）")
+        log("收盘一进二候选排序（v6 总龙跟随）")
         d = None
         if "--date" in sys.argv:
             d = sys.argv[sys.argv.index("--date") + 1]
