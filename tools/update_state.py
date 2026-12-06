@@ -189,6 +189,7 @@ def main():
     ap.add_argument("--price", type=float); ap.add_argument("--risk"); ap.add_argument("--stop", type=float)
     ap.add_argument("--time"); ap.add_argument("--note")
     ap.add_argument("--text"); ap.add_argument("--cash")
+    ap.add_argument("--date", help="补记交易日 YYYY-MM-DD（默认今天），窗口流水写入该日")
     ap.add_argument("--dry", action="store_true"); ap.add_argument("--no-push", action="store_true")
     a = ap.parse_args()
 
@@ -214,10 +215,12 @@ def main():
         if a.cash:
             st["cash"] = a.cash
         record_time = a.time or t
-        suffix = "（补记）" if a.time and a.time != t else ""
-        st["windows"][st["date"]].append(
+        wkey = a.date or st["date"]
+        st["windows"].setdefault(wkey, [])
+        suffix = "（补记）" if a.date or (a.time and a.time != t) else ""
+        st["windows"][wkey].append(
             f"{record_time} 买入{a.name}({a.code}) {a.shares}股@{a.price} 风险档{a.risk or '常规'} 止损{a.stop}{suffix}")
-        msg = f"{st['date']} 买入{a.name}{a.code} {a.shares}股@{a.price}"
+        msg = f"{wkey} 买入{a.name}{a.code} {a.shares}股@{a.price}"
 
     elif a.action == "sell":
         positions = st.get("positions", [])
@@ -225,18 +228,33 @@ def main():
         code = a.code or (pos and pos.get("code"))
         target = next((p for p in positions if str(p.get("code")) == str(code)), None)
         nm = target["name"] if target else (a.name or code)
-        st["windows"][st["date"]].append(
-            f"{t} 卖出{nm}({code})"
-            + (f"@{a.price}" if a.price is not None else ""))
-        positions = [p for p in positions if str(p.get("code")) != str(code)]
-        st["positions"] = positions
-        st["position"] = positions[0] if positions else None
+        wkey = a.date or st["date"]
+        st["windows"].setdefault(wkey, [])
+        rec_time = a.time or t
+        date_suffix = "（补记）" if a.date else ""
+        held = int(target.get("shares", 0)) if target else 0
+        if target is not None and a.shares and 0 < a.shares < held:
+            # 部分卖出：减持仓股数、保留剩余持仓与成本（卖出价缺失不臆造、不摊薄成本）
+            target["shares"] = held - a.shares
+            st["windows"][wkey].append(
+                f"{rec_time} 卖出{nm}({code}) {a.shares}股"
+                + (f"@{a.price}" if a.price is not None else "@价格待用户补")
+                + f"，剩余{target['shares']}股{date_suffix}")
+            msg = f"{wkey} 卖出{nm}{a.shares}股，剩余{target['shares']}股"
+        else:
+            st["windows"][wkey].append(
+                f"{rec_time} 卖出{nm}({code})"
+                + (f" {a.shares}股" if a.shares else "")
+                + (f"@{a.price}" if a.price is not None
+                   else ("@价格待用户补" if a.shares else ""))
+                + date_suffix)
+            positions = [p for p in positions if str(p.get("code")) != str(code)]
+            st["positions"] = positions
+            st["position"] = positions[0] if positions else None
+            msg = (f"{wkey} 卖出{nm} 剩余{len(positions)}只" if positions
+                   else f"{wkey} 卖出{nm} 回到空仓")
         if a.cash:
             st["cash"] = a.cash
-        if positions:
-            msg = f"{st['date']} 卖出{nm} 剩余{len(positions)}只"
-        else:
-            msg = f"{st['date']} 卖出{nm} 回到空仓"
 
     elif a.action in ("mood", "cash", "fuse", "tomorrow", "version"):
         key = {"mood": "mood", "cash": "cash", "fuse": "fuse",
