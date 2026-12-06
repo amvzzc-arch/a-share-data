@@ -215,6 +215,87 @@ def board_clist(fs, fields, fid="f3", pz=300):
     return []
 
 
+# ==================== 板块资金流多源兜底（2026-12-07 操盘手拍板） ====================
+_FUND_CACHE = {}
+_FUND_TTL = 90  # 秒；定时扫描内避免重复拉取
+
+
+def sina_board_fund(kind="industry", n=50):
+    """新浪板块资金流（免鉴权备用源）。
+    kind: industry=新浪行业(fenlei=2, hangye_)，concept=概念(fenlei=1, gn_)。
+    注意新浪 fenlei 与直觉相反：1=概念、2=行业。
+    返回统一 dict：name/pct/net_yi(主力净额,亿)/ratio(净占比%)/leader/leader_pct/source。
+    口径为新浪大单净额，与东财 f62 主力净额略有差异，结果带 source 字段标注。"""
+    fenlei = 2 if kind == "industry" else 1
+    url = ("https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+           "MoneyFlow.ssl_bkzj_bk?page=1&num=%d&sort=netamount&asc=0&fenlei=%d"
+           % (max(int(n), 1), fenlei))
+    txt = http_get(url, timeout=10)
+    arr = json.loads(txt) if txt and txt.strip() else []
+    out = []
+    for x in arr or []:
+        try:
+            out.append({
+                "code": x.get("category") or "",
+                "name": x.get("name"),
+                "pct": float(x.get("avg_changeratio") or 0) * 100.0,
+                "net_yi": float(x.get("netamount") or 0) / 1e8,
+                "ratio": float(x.get("ratioamount") or 0) * 100.0,
+                "leader": x.get("ts_name") or "",
+                "leader_code": x.get("ts_symbol") or "",
+                "leader_pct": float(x.get("ts_changeratio") or 0) * 100.0,
+                "source": "sina",
+            })
+        except Exception:
+            continue
+    return out
+
+
+def board_fund_rank(kind="industry", n=40, use_cache=True):
+    """板块主力资金排行（统一入口）。东财 f62 为主源；东财全域名失败或资金列整列缺失/全 0
+    （盘中接口异常）时自动切新浪。kind=industry/concept，按主力净流入降序，net_yi 单位亿元。"""
+    now = time.time()
+    ck = (kind, int(n))
+    if use_cache:
+        hit = _FUND_CACHE.get(ck)
+        if hit and now - hit[0] < _FUND_TTL:
+            return hit[1]
+
+    fs = "m:90+t:2" if kind == "industry" else "m:90+t:3"
+    rows = []
+    try:
+        diff = board_clist(fs, "f12,f14,f3,f62,f184,f128,f136", fid="f62", pz=max(int(n), 50))
+        valid = [d for d in diff if d.get("f62") not in (None, "-", "")]
+        nonzero = [d for d in valid if abs(float(d.get("f62") or 0)) > 0]
+        if len(valid) >= 5 and nonzero:
+            for d in valid[:int(n)]:
+                rows.append({
+                    "code": d.get("f12"),
+                    "name": d.get("f14"),
+                    "pct": d.get("f3"),
+                    "net_yi": float(d.get("f62") or 0) / 1e8,
+                    "ratio": d.get("f184"),
+                    "leader": d.get("f128") or "",
+                    "leader_pct": d.get("f136"),
+                    "source": "em",
+                })
+    except Exception as e:
+        log("东财板块资金异常，准备切新浪:", e)
+
+    if not rows:
+        try:
+            rows = sina_board_fund(kind, n)
+            if rows:
+                log("板块资金使用新浪兜底(%s) %d 条" % (kind, len(rows)))
+        except Exception as e:
+            log("新浪板块资金兜底失败:", e)
+            rows = []
+
+    if rows:
+        _FUND_CACHE[ck] = (now, rows)
+    return rows
+
+
 def get_board_map():
     """行业板块名→BK代码：本地静态文件兜底+联网更新（BK代码长期不变），30分钟缓存。"""
     global _BOARD_MAP, _BOARD_MAP_TS
