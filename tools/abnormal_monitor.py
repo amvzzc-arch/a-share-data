@@ -16,6 +16,12 @@ abnormal_monitor.py — 主板异动监管距离 / 严重异常波动窗口测�
   对应分类指数：沪市 上证A股指数 sh000002；深市 深证A股指数 sz399107。
   异常/严重异常波动指标自交易所公布次一交易日或复牌之日起重新计算。
 
+监控权重（2026-12-08 操盘手拍板）：
+  主看 10 日 / 30 日「严重异常波动」距离（+100%/-50%、+200%/-70%、10日内4次），
+  这才对应重点监控/停牌核查不确定性；3 日 ±20% 仅为例行异常波动公告口径，
+  不主导风险定级与隔夜决策，只保留两件用途：①提示当晚是否大概率出异动公告；
+  ②作为「10日内4次同向异常波动」的计数底层。输出中 3 日数据降级为末尾参考行。
+
 重要边界：
   - “交易所重点监控 / 停牌核查实际持续多久”没有公开统一固定天数，脚本不预测到期日；
     只能算规则窗口（3/10/30日、10日4次）与滚动剩余，并以公司公告/复牌日为准。
@@ -131,18 +137,35 @@ def count_3d_events(s, ix, thr):
     return up10, dn10, last_up, last_dn
 
 
-def forecast_tomorrow(s, ix, thr, idx_chg=0.0):
-    """指数明日涨跌幅 idx_chg 情景下，明日触发3日+thr所需个股涨幅；返回小数或None。"""
-    n = len(s)
-    if n < 4:
+def forecast_n(s, ix, n, thr, idx_chg=0.0):
+    """指数明日涨跌幅 idx_chg 情景下，明日滚动 n 日窗口偏离达 +thr 所需个股涨幅。
+    明日 n 日窗口的期初前收 = s[-n]（n=3 即原3日口径）。数据不足返回 None。"""
+    if len(s) < n:
         return None
-    # 明日3日窗口 = 最近2日 + 明日；期初前收 = s[-3]（last-2）
-    c_base, i_base = s[-3]["c"], ix[-3]["c"]
-    i_last = ix[-1]["c"]
-    i_next = i_last * (1 + idx_chg)
+    c_base, i_base = s[-n]["c"], ix[-n]["c"]
+    i_next = ix[-1]["c"] * (1 + idx_chg)
     # Cnext/c_base -1 - (i_next/i_base -1) = thr
     c_next = c_base * (1 + thr + (i_next / i_base - 1))
     return c_next / s[-1]["c"] - 1.0
+
+
+def forecast_fast_within(s, ix, max_n, thr, idx_chg=0.0, min_n=1):
+    """枚举明日加入后长度 min_n..max_n 的连续窗口，取达到 +thr 所需涨幅的最小值
+    （最快触发口径）。严重异常的10日+100%可由不足10日的连续区间达成（神剑8日111.59%），
+    故不能只看滚动10日。返回 (所需涨幅, 窗口长度) 或 (None, None)。"""
+    best_need, best_len = None, None
+    for n in range(min_n, max_n + 1):
+        need = forecast_n(s, ix, n, thr, idx_chg)
+        if need is None:
+            continue
+        if best_need is None or need < best_need:
+            best_need, best_len = need, n
+    return best_need, best_len
+
+
+def forecast_tomorrow(s, ix, thr, idx_chg=0.0):
+    """[已降级为例行公告参考] 明日触发3日+thr所需个股涨幅。"""
+    return forecast_n(s, ix, 3, thr, idx_chg)
 
 
 def analyze(code, end=None, q=None, reset_date=None):
@@ -167,7 +190,10 @@ def analyze(code, end=None, q=None, reset_date=None):
     thr3 = 0.12 if is_st else 0.20
 
     up10, dn10, last_up, last_dn = count_3d_events(s, ix, thr3)
-    x_next = forecast_tomorrow(s, ix, thr3, 0.0)
+    x_next3 = forecast_tomorrow(s, ix, thr3, 0.0)  # 已降级：仅例行公告参考
+    # 主口径：明日指数平盘时，触及严重线所需的个股涨幅
+    need10, need10_len = forecast_fast_within(s, ix, 10, 1.0, 0.0, min_n=1)
+    need30 = forecast_n(s, ix, 30, 2.0, 0.0)
 
     # 换手异常（流通股本用最新流通市值/现价近似，历史短期股本不变）
     turn3 = ratio30 = None
@@ -183,20 +209,24 @@ def analyze(code, end=None, q=None, reset_date=None):
             ratio30 = (turn3 / 3) / turn_prev if turn_prev > 0 else None
 
     # 状态判定（行情口径，正式以公告为准）
-    tags = []
+    # 主口径=10日/30日严重异常波动与10日4次；3日仅例行公告，不主导定级。
     severe = (d10 >= 1.0 or d10 <= -0.5 or d30 >= 2.0 or d30 <= -0.7
               or d10_up >= 1.0 or d10_dn <= -0.5
               or up10 >= 4 or dn10 >= 4)
-    abnormal = abs(d3) >= thr3 or (ratio30 is not None and ratio30 >= 30
+    routine3 = abs(d3) >= thr3 or (ratio30 is not None and ratio30 >= 30
                                    and turn3 is not None and turn3 >= 0.20)
-    near = (d3 >= thr3 - 0.04 or d10 >= 0.80 or d30 >= 1.70 or up10 >= 3
-            or (x_next is not None and 0 < x_next <= 0.05))
+    # 临近严重：距10日最强区间+100%≤10pct，或距30日+200%≤20pct，
+    # 或10日内已3次同向异动，或明日平盘再涨≤5%即可能触10日严重线。
+    near_severe = (not severe) and (
+        d10_up >= 0.90 or d10_dn <= -0.45 or d30 >= 1.80 or d30 <= -0.65
+        or up10 >= 3 or dn10 >= 3
+        or (need10 is not None and 0 < need10 <= 0.05))
     if severe:
         level = "严重异常波动(行情口径)"
-    elif abnormal:
-        level = "已达异常波动阈值(待公告核对)"
-    elif near:
-        level = "临近监管阈值"
+    elif near_severe:
+        level = "临近严重异常线(重点监控/核查风险升)"
+    elif routine3:
+        level = "例行异常波动公告口径(3日,非严重监管)"
     else:
         level = "常规区间"
 
@@ -215,12 +245,15 @@ def analyze(code, end=None, q=None, reset_date=None):
         "st": is_st, "thr3": thr3, "level": level,
         "dev3": d3, "dev10": d10, "dev30": d30,
         "n10_up": n10_up, "d10_up": d10_up, "n10_dn": n10_dn, "d10_dn": d10_dn,
-        "gap3_up": thr3 - d3,                 # 距+3日异动还差（正=未到）
-        "gap10_up": 1.0 - d10,
-        "gap30_up": 2.0 - d30,
+        "gap3_up": thr3 - d3,                 # [例行公告] 距+3日异动还差（正=未到）
+        "gap10_up": 1.0 - d10,                # 滚动10日距+100%
+        "gap10_peak": 1.0 - d10_up,           # 10日内最强连续区间距+100%
+        "gap30_up": 2.0 - d30,                # 滚动30日距+200%
         "up10": up10, "dn10": dn10,
         "last_up": last_up, "last_dn": last_dn,
-        "tomorrow_need_up": x_next,
+        "tomorrow_need3": x_next3,            # [例行公告] 明日触3日所需涨幅
+        "need10": need10, "need10_len": need10_len,  # 明日触10日+100%最快所需涨幅/窗口
+        "need30": need30,                     # 明日触30日+200%所需涨幅
         "turn3": turn3, "ratio30": ratio30,
         "w3": w3, "w10": w10, "w30": w30,
         "reset_note": reset_note,
@@ -239,25 +272,36 @@ def print_human(r):
     print("%s %s  %s 收%.2f  [%s]%s" % (
         r["code"], r["name"], r["date"], r["close"], r["level"],
         ("  " + r["reset_note"]) if r["reset_note"] else ""))
-    print("  3日偏离 %s（阈值±%.0f%%，距上轨还差 %.1fpct）窗口%s~%s"
-          % (pct(r["dev3"]), r["thr3"] * 100, r["gap3_up"] * 100, r["w3"][0], r["w3"][1]))
-    if r["tomorrow_need_up"] is not None:
-        need = r["tomorrow_need_up"]
-        if need <= 0:
-            print("  → 今日3日窗口已达阈值（以公告为准）")
-        else:
-            print("  → 假设明日指数平盘，个股约再涨 %.1f%% 触发3日异动（指数±1%%会相应增减）"
-                  % (need * 100))
-    print("  10日偏离 %s（严重线+100%%/-50%%，距+100%%还差 %.1fpct）窗口%s~%s"
+    # —— 主口径：10日 / 30日严重异常波动 ——
+    print("  [主]10日滚动偏离 %s（严重线+100%%/-50%%，距+100%%还差 %.1fpct）窗口%s~%s"
           % (pct(r["dev10"]), r["gap10_up"] * 100, r["w10"][0], r["w10"][1]))
-    print("  10日内最强连续区间：%d日%s / %d日%s（任一达+100%%或-50%%即严重异常口径）"
-          % (r["n10_up"], pct(r["d10_up"]), r["n10_dn"], pct(r["d10_dn"])))
-    print("  30日偏离 %s（严重线+200%%/-70%%，距+200%%还差 %.1fpct）窗口%s~%s"
-          % (pct(r["dev30"]), r["gap30_up"] * 100, r["w30"][0], r["w30"][1]))
-    print("  近10日3日异动上穿：涨%d次/跌%d次（主板10日内4次同向即严重异常）；最近上涨触发 %s / 下跌 %s"
+    print("      10日内最强连续区间：%d日%s / %d日%s（任一达+100%%或-50%%即严重口径；距+100%% %.1fpct）"
+          % (r["n10_up"], pct(r["d10_up"]), r["n10_dn"], pct(r["d10_dn"]),
+             r["gap10_peak"] * 100))
+    if r.get("need10") is not None:
+        if r["need10"] <= 0:
+            print("      → 已处/越过10日+100%严重区间（以公告为准）")
+        else:
+            print("      → 明日指数平盘，最快约再涨 %.1f%%（%d日窗口）触10日+100%%严重线"
+                  % (r["need10"] * 100, r["need10_len"]))
+    print("      近10日同向异动计数：涨%d次/跌%d次（主板10日内4次即严重）；最近上涨 %s / 下跌 %s"
           % (r["up10"], r["dn10"], r["last_up"], r["last_dn"]))
+    print("  [主]30日滚动偏离 %s（严重线+200%%/-70%%，距+200%%还差 %.1fpct）窗口%s~%s"
+          % (pct(r["dev30"]), r["gap30_up"] * 100, r["w30"][0], r["w30"][1]))
+    if r.get("need30") is not None:
+        if r["need30"] <= 0:
+            print("      → 已处/越过30日+200%严重区间（以公告为准）")
+        else:
+            print("      → 明日指数平盘，约再涨 %.1f%% 触30日+200%%严重线" % (r["need30"] * 100))
+    # —— 降级：3日例行异常波动公告参考（不主导监管定级） ——
+    line3 = "  [例行公告参考]3日偏离 %s（±%.0f%%线，距上轨 %.1fpct）" % (
+        pct(r["dev3"]), r["thr3"] * 100, r["gap3_up"] * 100)
+    if r.get("tomorrow_need3") is not None:
+        n3 = r["tomorrow_need3"]
+        line3 += "；明日平盘%s" % ("已达线" if n3 <= 0 else "约+%.1f%%触公告线" % (n3 * 100))
+    print(line3)
     if r["turn3"] is not None:
-        print("  3日累计换手 %.1f%%，日均换手/前5日比值 %.1f倍（异常需≥20%%且≥30倍）"
+        print("      3日累计换手 %.1f%%、日均/前5日 %.1f倍（换手异常需≥20%%且≥30倍）"
               % (r["turn3"] * 100, r["ratio30"] or 0))
     print("  边界：%s" % r["note"])
 
