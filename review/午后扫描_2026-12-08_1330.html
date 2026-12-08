@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>午后开盘扫描 13:30 · 2026-12-08</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-text-size-adjust:100%; }
+  body { background:#07090f; color:#e6e9ef; font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC",sans-serif; line-height:1.55; }
+  .wrap { max-width:480px; margin:0 auto; padding:14px 12px 30px; }
+  .hd { background:linear-gradient(135deg,#141a28,#0d111c); border:1px solid #232b3d; border-radius:14px; padding:16px 15px; margin-bottom:12px; }
+  .hd .t { font-size:19px; font-weight:800; letter-spacing:.5px; }
+  .hd .s { font-size:12px; color:#8b93a7; margin-top:5px; }
+  .tag { display:inline-block; font-size:11px; padding:2px 8px; border-radius:20px; background:#1d2740; color:#9db4ff; margin-right:6px; margin-top:7px; }
+  .card { background:#11161f; border:1px solid #202838; border-radius:13px; padding:14px 14px 12px; margin-bottom:11px; }
+  .card h2 { font-size:15px; font-weight:700; margin-bottom:10px; display:flex; align-items:center; gap:7px; }
+  .bar { width:4px; height:15px; border-radius:3px; background:#f0b90b; display:inline-block; }
+  .bar.r { background:#f23645; } .bar.g { background:#089981; } .bar.b { background:#4a7dff; }
+  .lead { background:linear-gradient(135deg,#241d10,#16130a); border:1px solid #5a4717; border-radius:12px; padding:13px 14px; margin-bottom:11px; }
+  .lead .big { font-size:15.5px; font-weight:800; color:#ffd76a; line-height:1.6; }
+  .lead .sub { font-size:12.5px; color:#c9b885; margin-top:7px; }
+  .kpis { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .kpi { background:#0d121b; border:1px solid #202838; border-radius:10px; padding:9px 8px; text-align:center; }
+  .kpi .v { font-size:18px; font-weight:800; }
+  .kpi .l { font-size:10.5px; color:#8b93a7; margin-top:2px; }
+  .up { color:#f23645; } .dn { color:#089981; } .flat { color:#c9d1e0; } .gold{color:#f0b90b;} .blue{color:#7ea6ff;}
+  .cmp { font-size:11px; color:#8b93a7; margin-top:9px; background:#0d121b; border-radius:8px; padding:7px 9px; }
+  .row { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; padding:8px 0; border-bottom:1px dashed #1e2635; font-size:12.8px; }
+  .row:last-child { border-bottom:none; }
+  .row .k { color:#aab3c5; flex-shrink:0; }
+  .row .val { text-align:right; font-weight:600; }
+  .flowline { font-size:12.5px; padding:7px 10px; border-radius:8px; margin-bottom:7px; }
+  .flow-in { background:rgba(242,54,69,.08); border-left:3px solid #f23645; }
+  .flow-out { background:rgba(8,153,129,.08); border-left:3px solid #089981; }
+  .flowline b { font-weight:700; }
+  .thesis { font-size:12.8px; color:#d4dae7; background:#0d121b; border-radius:9px; padding:10px 11px; margin-top:8px; }
+  .gate { display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-top:9px; }
+  .gate .g { background:#0d121b; border:1px solid #202838; border-radius:9px; padding:8px 9px; font-size:11.8px; }
+  .gate .g .h { color:#8b93a7; font-size:10.5px; margin-bottom:3px; }
+  table { width:100%; border-collapse:collapse; font-size:11.8px; }
+  th { color:#8b93a7; font-weight:500; text-align:right; padding:6px 4px; border-bottom:1px solid #232b3d; font-size:10.5px; }
+  th:first-child,td:first-child { text-align:left; }
+  td { padding:8px 4px; border-bottom:1px solid #1a2130; text-align:right; vertical-align:top; }
+  td .nm { font-weight:700; font-size:12.3px; }
+  td .cd { color:#7c8598; font-size:10.5px; }
+  .pill { display:inline-block; font-size:10px; padding:1px 6px; border-radius:5px; margin-top:2px; }
+  .pill.watch { background:#1d2740; color:#9db4ff; }
+  .pill.no { background:#2a1a1d; color:#e08a93; }
+  .pos { border-radius:11px; padding:12px; margin-bottom:10px; }
+  .pos.hs { background:linear-gradient(135deg,#1a1420,#120f18); border:1px solid #3a2a45; }
+  .pos.zt { background:linear-gradient(135deg,#101d1a,#0d1513); border:1px solid #234039; }
+  .pos .ph { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:7px; }
+  .pos .pn { font-size:14.5px; font-weight:800; }
+  .pos .pp { font-size:15px; font-weight:800; }
+  .kv { font-size:12.3px; color:#c6cdda; margin:5px 0; }
+  .kv b { color:#fff; }
+  .keylvl { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .lv { font-size:11px; background:#0d121b; border:1px solid #232b3d; border-radius:7px; padding:4px 8px; }
+  .lv.r { border-color:#5a2730; color:#ff9aa4; } .lv.g { border-color:#1f4a40; color:#7fe0c8; } .lv.gold{border-color:#5a4717;color:#ffd76a;}
+  .note { font-size:11.3px; color:#8b93a7; margin-top:8px; line-height:1.6; }
+  .abc { border-radius:10px; padding:10px 12px; margin-bottom:8px; font-size:12.5px; }
+  .abc.a { background:rgba(242,54,69,.07); border:1px solid #4a2229; }
+  .abc.b { background:rgba(240,185,11,.07); border:1px solid #4a3d17; }
+  .abc.c { background:rgba(8,153,129,.07); border:1px solid #1d4038; }
+  .abc .h { font-weight:800; margin-bottom:4px; }
+  .prob { font-size:11.5px; color:#aab3c5; margin-bottom:9px; }
+  .check li { list-style:none; font-size:12.3px; padding:6px 0 6px 18px; position:relative; border-bottom:1px dashed #1e2635; }
+  .check li:before { content:"▸"; position:absolute; left:2px; color:#f0b90b; }
+  .cal { font-size:11.8px; color:#b7bfd0; }
+  .cal div { padding:4px 0; }
+  .disc { text-align:center; font-size:10.8px; color:#6b7385; margin-top:14px; line-height:1.7; }
+  .stamp { text-align:right; font-size:10.5px; color:#5d6577; margin-top:4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hd">
+    <div class="t">午后开盘扫描 · 13:30</div>
+    <div class="s">2026-12-08 周二 · v5.1 点火口/参谋 · 数据为13:40前后盘中值，以收盘与券商APP为准</div>
+    <span class="tag">先全市场</span><span class="tag">再聚焦持仓</span><span class="tag">不劝卖只给关键价</span>
+  </div>
+
+  <div class="lead">
+    <div class="big">结论：冰点深V后的第一次“分歧换手”，13:00后不追首板、只做回封确认。机器人/汽零爆发在午前，不触发“新主线首日午后集体爆发”放宽条款，次日一进二资格等14:30后看回封质量再定；当前主攻是持仓管价，不是开新仓。</div>
+    <div class="sub">指数仍在高位、跌停仅5家，属强修复中的挑货分歧，不是退潮核按钮；但炸板由10→27、封板率89%→76%，追高性价比明显下降。</div>
+  </div>
+
+  <div class="card">
+    <h2><span class="bar"></span>上午→午后情绪温度（滚动修正，非终审）</h2>
+    <div class="kpis">
+      <div class="kpi"><div class="v up">84</div><div class="l">涨停（11:20为80）</div></div>
+      <div class="kpi"><div class="v dn">27</div><div class="l">炸板（11:20为10）</div></div>
+      <div class="kpi"><div class="v dn">76%</div><div class="l">封板率（原89%）</div></div>
+      <div class="kpi"><div class="v dn">5</div><div class="l">跌停（原6）</div></div>
+      <div class="kpi"><div class="v up">5100+</div><div class="l">上涨家数</div></div>
+      <div class="kpi"><div class="v flat">9614亿</div><div class="l">半日成交(缩14亿)</div></div>
+    </div>
+    <div class="cmp">午盘指数：沪指 <span class="up">+0.90%</span>　深成指 <span class="up">+1.74%</span>　创业板 <span class="up">+1.96%</span>　科创50 <span class="up">+3.0%</span>。11:27脉冲拉高后，午后开盘炸板增多、资金挑货，量能与昨日基本持平，没有增量全面牛的证据。</div>
+  </div>
+
+  <div class="card">
+    <h2><span class="bar r"></span>钱去哪了：科技内部“高切低”，不是全面普涨主升</h2>
+    <div class="flowline flow-in"><b class="up">主力净流入：</b>半导体 <b class="up">+68亿</b>（瑞芯微/士兰微）、有色金属 +42亿、数字芯片 +23亿、国防军工 +15亿、铜 +13.5亿、金属制品 +12.7亿、贵金属 +12亿、自动化设备 +10.2亿。</div>
+    <div class="flowline flow-out"><b class="dn">高位流出/杀跌：</b>神州数码 <span class="dn">-9.8%</span>（47亿）、中国长城 <span class="dn">-9.3%</span>（47亿）逼近跌停，东华软件、荣联科技、大唐电信跌停，深圳华强 -7.4%、四川长虹 -4.4%。</div>
+    <div class="thesis">解读：资金从<b>高位信创整机/算力租赁/老彩电</b>撤出，切向<b>低位芯片设计制造、有色黄金、军工、机器人零部件</b>。这与“国产算力发掘低位、高位稳情绪”的判断同向，但高位容量核心（长城、神州数码）并没稳住、接近跌停，说明当下是<b>存量切换+超跌修复</b>，不是算力整体主升；华胜能翻红靠的是容量抱团，不是板块共振。</div>
+  </div>
+
+  <div class="card">
+    <h2><span class="bar b"></span>四条线裁决（先全景后聚焦）</h2>
+
+    <div class="row"><span class="k"><b class="up">① 机器人/汽零</b><br><span style="color:#7c8598;font-size:11px">马斯克量产表态+零部件国产化，老题材新催化</span></span><span class="val">通用设备7板+汽零7板，但10:58–11:20午前扩散，午后随炸板率抬升进入分歧，未现午后集体加速。</span></div>
+    <div class="gate">
+      <div class="g"><div class="h">门槛① 宽度/封单</div>主板≥3只涨停✓，但新坐标炸4、捷荣炸5，封单稳定性午后受考验。</div>
+      <div class="g"><div class="h">门槛② 资金/放量</div>自动化+10亿、金属制品+13亿，强度远逊半导体68亿，属跟随△。</div>
+      <div class="g"><div class="h">门槛③ 硬催化</div>外部表态+国产化预期，非国内当日订单/政策落地，老题材新催化△。</div>
+      <div class="g"><div class="h">门槛④ 非硬关</div>炸板率约24%&lt;40%、沪指+0.9%，满足✓。</div>
+    </div>
+    <div class="thesis"><b class="gold">时间窗口径（关键）：</b>本轮爆发在<b>午前</b>，不满足“新主线首日<b>午后</b>集体爆发”的放宽字面条件；按老方向/随机首板，11:00后封的板原则上<b>不直接给次日一进二资格</b>。只有14:00后板块重新<b>主板≥3只换手回封、龙头封单转厚、容量中军助攻、成交≥1亿、非14:45后偷袭</b>，才在14:30/14:50按“新主线首日试错降级”记录，否则定性轮动反抽。</div>
+
+    <div class="row" style="margin-top:9px"><span class="k"><b class="up">② 半导体/国产芯片</b></span><span class="val">资金最硬、科创50+3%；但瑞芯微243元超价，弹性多在688/300（排除），主板容量核心士兰微已板，13点后不追。</span></div>
+    <div class="row"><span class="k"><b class="gold">③ 商业航天/卫星</b></span><span class="val">13:28发酵航天局12-6火箭标准体系（旧文件新炒），暂无主板涨停；中国卫星50.7元超价、航天电子约300亿，只记录是否出板。</span></div>
+    <div class="row"><span class="k"><b class="up">④ 黄金/军工/消费</b></span><span class="val">央行连续25个月购金+珠海航展+防御消费，四川黄金、招金、航发科技、博云新材、西安饮食已板，不追，看明日持续性。</span></div>
+  </div>
+
+  <div class="card">
+    <h2><span class="bar"></span>午后观察池（是“选苗记录”，不是现在买）</h2>
+    <table>
+      <tr><th>标的</th><th>现价/流通</th><th>换手/成交</th><th>状态与动作</th></tr>
+      <tr>
+        <td><span class="nm">襄阳轴承</span><br><span class="cd">000678 机器人轴承/汽零</span></td>
+        <td>17.47<br>80亿</td><td>16.0%<br>12.4亿</td>
+        <td><span class="pill watch">0炸 封3.6亿</span><br>最标准换手前排；已板不追，仅炸板回封+封单转厚才看确认</td>
+      </tr>
+      <tr>
+        <td><span class="nm">光洋股份</span><br><span class="cd">002708 机器人+汽零</span></td>
+        <td>29.61<br>159亿</td><td>12.1%<br>18.2亿</td>
+        <td><span class="pill watch">炸1回封 封2.2亿</span><br>换手充分，回封质量是板块情绪标尺，不追高</td>
+      </tr>
+      <tr>
+        <td><span class="nm">欧菲光</span><br><span class="cd">002456 AI眼镜+机器视觉</span></td>
+        <td>5.78<br>192亿</td><td>4.0%<br>7.5亿</td>
+        <td><span class="pill watch">0炸 封4.8亿</span><br>封单大但换手偏低，属性偏消费电子，作中军观察</td>
+      </tr>
+      <tr>
+        <td><span class="nm">士兰微</span><br><span class="cd">600460 半导体IDM容量</span></td>
+        <td>24.49<br>408亿</td><td>2.4%<br>9.2亿</td>
+        <td><span class="pill watch">科技豁免500亿内 封6.8亿</span><br>芯片容量中军，首板不追，等分歧/次日</td>
+      </tr>
+      <tr>
+        <td><span class="nm">二六三/瑞斯康达</span><br><span class="cd">002467 / 603803 低价通信算力</span></td>
+        <td>4.61 / 9.01</td><td>—</td>
+        <td><span class="pill watch">封单1–1.5亿一般</span><br>仅作低位算力情绪观察，不优先</td>
+      </tr>
+    </table>
+    <div class="note"><b class="dn">红线排除/仅作风向：</b>北特科技67.65元＞48元；新坐标43.8元且炸4次、封单仅0.2亿；江淮汽车流通约400亿、非核心仅风向；瑞芯微243元超价；兆丰股份/爱乐达/华辰装备/摩尔线程/旋极信息为300/688，不在主板通道；中国卫星50.7元超价。</div>
+  </div>
+
+  <div class="card">
+    <h2><span class="bar r"></span>持仓午后关键价（执行由你决定，不劝卖）</h2>
+
+    <div class="pos hs">
+      <div class="ph"><span class="pn">华胜天成 600410 · 100股</span><span class="pp up">29.39 +3.2%</span></div>
+      <div class="kv">均价(VWAP)约 <b>28.91</b>　成交 <b>86.6亿</b>　换手27.3%　流通322亿（科技容量核心，500亿豁免内）</div>
+      <div class="kv">高位整机跌停潮中仍红盘，是容量抱团抗跌；但<b>30.00–30.11</b>是明牌压力（早盘高30.11），放量站稳30.11才看涨停参考31.34。</div>
+      <div class="keylvl">
+        <span class="lv gold">压力 30.00–30.11</span>
+        <span class="lv">强弱 28.9(VWAP)/28.6/28.0</span>
+        <span class="lv r">27.65 审查</span>
+        <span class="lv r">26.85 结构锚</span>
+        <span class="lv r">26.01 金额硬顶</span>
+      </div>
+      <div class="note">100股不能反T、不补仓、不追高。有效破26.85按“连续2–3根5分钟收低+放量反抽不过+板块过滤”或收盘放量破锚处理；26.01对应100股亏损≤250元硬顶。10日偏离仍高，以收盘异动脚本与公司公告为准，不臆造监管到期日。公司已公告对华为供货&lt;100万、采购&lt;1000万，属情绪资金票，按技术位执行。</div>
+    </div>
+
+    <div class="pos zt">
+      <div class="ph"><span class="pn">证通电子 002197 · 1000股</span><span class="pp dn">10.74 -1.4%</span></div>
+      <div class="kv">均价(VWAP)约 <b>10.30</b>（现价在均价上方）　成交 <b>15.9亿</b>　换手28.9%　流通57亿；早盘跌停9.80→拉11.00→回落，振幅11%。</div>
+      <div class="kv"><b>反T（仅先卖后买、单次≤300股、价差≥约1.5%）：</b>再冲 <b class="up">10.89–11.00</b> 放量不过/5分钟收低，先卖；回 <b>10.30</b> 均价附近缩量企稳再接。若放量站稳11.00则不T，防T飞；不得借T抗止损。</div>
+      <div class="keylvl">
+        <span class="lv gold">反T卖窗 10.89–11.00</span>
+        <span class="lv">接回/支撑 10.30</span>
+        <span class="lv g">9.80</span>
+        <span class="lv r">9.20 启动K硬锚</span>
+        <span class="lv r">9.60 仅-3%审查位</span>
+      </div>
+      <div class="note">9.60是成本-3%审查参考、非机械割令；只有放量跌破9.20启动K最低价且收不回才执行。约 <b class="gold">11.76（+8%）或涨停11.98</b> 触发10日+100%严重异常线（假设指数平盘，以收盘指数与公告为准）。</div>
+      <div class="note">① 新浪页面“临时停牌”为状态字段错误，Wind/腾讯13:40均显示正常连续竞价、成交额持续更新，<b>未停牌</b>。② 媒体重提历史财务问题与维权征集，属旧账；当前非ST、无今日新立案、净资产为正，不触硬防雷底线，仅作情绪瑕疵，按技术位处理、不提前劝退。</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span class="bar b"></span>午后 if-then 剧本（概率滚动修正）</h2>
+    <div class="prob">主观概率：<b class="up">继续走强 25%</b> ／ <b class="gold">高位震荡分化 45%</b> ／ <b class="dn">冲高回落 30%</b>（较上午30/50/20上调回落权重，因炸板率11%→24%；随盘面继续修正，不做线性外推）</div>
+
+    <div class="abc a">
+      <div class="h up">A · 强势修复（25%）</div>
+      指数稳在均价上方、炸板率回落至20%内，机器人/芯片出现回封潮与新主板首板。<b>已封板仍不追</b>；只把14:00后“午后集体爆发”的主板换手前排按新主线首日试错（≤100股、风险≤250元）记录次日池。持仓让利润奔跑：华胜看30.11放量突破，证通站稳11.00不做反T。
+    </div>
+    <div class="abc b">
+      <div class="h gold">B · 震荡分化（45%，基准）</div>
+      板块快速轮动、炸板率20–30%、成交不放大。<b>不开新仓</b>；证通按10.89–11.00卖/10.30接的反T区间执行，华胜看28.9/28.6承接；14:30再统一筛次日一进二候选。
+    </div>
+    <div class="abc c">
+      <div class="h dn">C · 冲高回落（30%）</div>
+      炸板率升破30%、涨停批量开板、指数翻绿。<b>不接飞刀</b>：证通反T从严、跌破10.30看9.80，华胜破28.6看28.0及三层价；机器人/卫星全部降级为观察，14:45后不赌偷袭板与隔夜。
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span class="bar"></span>14:30 / 14:50 收盘前检查清单</h2>
+    <ul class="check">
+      <li>机器人/汽零、半导体主板换手板数量、封单变化，区分换手回封与尾盘偷袭（14:45后不计次日资格）。</li>
+      <li>炸板率、跌停家数、指数是否站上分时均价；成交能否回到昨日同期之上。</li>
+      <li>华胜30.11攻防与28.9/28.6承接；证通11.00、10.30、9.80三档。</li>
+      <li>次日一进二池只留“最强一只”候选：主板、价≤48、流通20–200亿（科技容量核心豁免500亿）、成交≥1亿、换手充分；100股、单笔风险≤250元，每股风险＞2.5元直接放弃，不放宽止损凑股数。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="bar g"></span>消息日历（防兑现）</h2>
+    <div class="cal">
+      <div>· 12-09：CPI/PPI；格尔软件减持窗口截止（至12-09），开板后弱转强仍需换手检验。</div>
+      <div>· 12-09：液冷大会（川润股份等已板，防利好兑现）。</div>
+      <div>· 12-10凌晨：美联储决议（市场计价+25bp）+博通财报，影响科技风险偏好。</div>
+      <div>· 12-10：固态电池安全国标启动会。</div>
+    </div>
+  </div>
+
+  <div class="disc">仅为投研参考、不构成投资建议，据此操作盈亏自负。<br>涨停/资金/均价为盘中实时口径，收盘与公告可能变化；重点监控与停牌核查无公开固定到期日，以公司公告为准。</div>
+  <div class="stamp">v5.1 · 本地Mac数据 · 13:40快照</div>
+
+</div>
+</body>
+</html>
