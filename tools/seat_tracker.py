@@ -2,26 +2,23 @@
 # -*- coding: utf-8 -*-
 """
 游资席位每日滚动跟踪台账（体系 5.5 配套）
-- 每个交易日拉全市场龙虎榜单日明细（剔除3日累计口径），按个股持续累计重点席位/机构明面买卖，
-  同时保留每席位每日明细（最近15条）；幂等（已处理日期不重复入账）。
-- 当前信号只由「最近5个交易日（7个自然日窗口）」动作驱动；历史累计仅用于判断明面筹码是否兑现。
-- 输出各路资金「明面当前持仓」与「多席位重叠合力股」，按统一合力评分给三档信号。
-数据边界：仅龙虎榜上前5可见部分，未上榜/未进前5不可见，明面持仓为近似推断，非真实全部持仓。
+- 拉全市场龙虎榜单日明细（剔除3日累计），按「每日快照」存储，再 rebuild 累计视图；
+  同日可安全重跑（覆盖快照后重算），因此 15:10 先跑、晚间数据完整后重跑都会得到正确结果。
+- 当前信号只由最近5个交易日（7自然日窗口）驱动；历史累计仅用于判断明面筹码是否兑现。
+数据边界：仅龙虎榜上前5可见，未上榜/未进前5不可见，明面持仓为近似推断，非真实全部持仓。
 
 用法：
-  python3 tools/seat_tracker.py backfill 2026-09-26 2026-12-29
   python3 tools/seat_tracker.py 2026-12-30
-  python3 tools/seat_tracker.py
+  python3 tools/seat_tracker.py            # 今天
+  python3 tools/seat_tracker.py rebuild    # 仅由快照重建累计
 """
 import json, os, sys, time, urllib.request, urllib.parse, datetime, re
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 LEDGER = os.path.join(ROOT, 'state', 'seat_tracker.json')
 CODE_CACHE = os.path.join(ROOT, 'tools', '.seat_code_cache.json')
-FRESH_DAYS = 7          # 自然日窗口，约5个交易日
-KEEP_DAILY = 15
+FRESH_DAYS, KEEP_DAILY = 7, 15
 
-# 标签 -> (风格, 名称关键词)
 SEATS = {
     '彩田路': ('溢价型', ['彩田路']),
     '文一西路': ('溢价型', ['文一西路']),
@@ -58,14 +55,8 @@ def api(report, flt, ps=500):
     return http(url)
 
 
-def is_3day(expl):
-    return ('三个交易日' in expl) or ('连续3' in expl) or ('连续 3' in expl)
-
-
-def load_ledger():
-    if os.path.exists(LEDGER):
-        return json.load(open(LEDGER, encoding='utf-8'))
-    return {'since': None, 'updated': None, 'processed': [], 'stocks': {}}
+def is_3day(e):
+    return ('三个交易日' in e) or ('连续3' in e) or ('连续 3' in e)
 
 
 def code2tag():
@@ -109,9 +100,8 @@ def is_main(code):
 
 
 def fetch_day(td):
-    """当日单日口径：{code:{name, seats:{tag:{buy,sell}}, inst:{buy,sell}, north:{buy,sell}}}"""
-    c2t = code2tag()
-    raw = []
+    """当日单日口径快照：{code:{name, seats:{tag:{buy,sell}}, inst:{buy,sell}, north:{buy,sell}}}"""
+    c2t, raw = code2tag(), []
     for rpt, side in [('RPT_BILLBOARD_DAILYDETAILSBUY', 'buy'),
                       ('RPT_BILLBOARD_DAILYDETAILSSELL', 'sell')]:
         for x in api(rpt, "(TRADE_DATE>='%s')(TRADE_DATE<='%s')" % (td, td)):
@@ -140,36 +130,40 @@ def fetch_day(td):
     return out
 
 
-def _new_seat(td):
-    return {'buy': 0, 'sell': 0, 'net': 0, 'daily': [], 'first': td, 'last': td}
+def load_ledger():
+    if os.path.exists(LEDGER):
+        return json.load(open(LEDGER, encoding='utf-8'))
+    return {'daily': {}, 'stocks': {}, 'since': None, 'updated': None}
 
 
-def _push_daily(agg, td, b, s):
-    agg['daily'].append({'d': td, 'b': b, 's': s})
-    agg['daily'] = agg['daily'][-KEEP_DAILY:]
+def _empty_agg(first):
+    return {'buy': 0, 'sell': 0, 'net': 0, 'daily': [], 'first': first, 'last': first}
 
 
-def apply_day(ledger, td, day):
-    for code, st in day.items():
-        g = ledger['stocks'].setdefault(
-            code, {'name': st['name'], 'seats': {},
-                   'inst': {'buy': 0, 'sell': 0, 'net': 0, 'daily': []},
-                   'north': {'buy': 0, 'sell': 0, 'net': 0, 'daily': []}, 'last': None})
-        g['name'], g['last'] = st['name'], td
-        for tag, d in st['seats'].items():
-            a = g['seats'].setdefault(tag, _new_seat(td))
-            a['buy'] += d['buy']; a['sell'] += d['sell']; a['net'] = a['buy'] - a['sell']
-            a['last'] = td
-            _push_daily(a, td, d['buy'], d['sell'])
-        for k in ('inst', 'north'):
-            t = g[k]
-            t['buy'] += st[k]['buy']; t['sell'] += st[k]['sell']; t['net'] = t['buy'] - t['sell']
-            _push_daily(t, td, st[k]['buy'], st[k]['sell'])
-    if td not in ledger['processed']:
-        ledger['processed'].append(td)
-    ledger['updated'] = td
-    if ledger['since'] is None:
-        ledger['since'] = td
+def rebuild(ledger):
+    """由每日快照重建累计视图。"""
+    stocks = {}
+    for td in sorted(ledger['daily']):
+        for code, st in ledger['daily'][td].items():
+            g = stocks.setdefault(code, {'name': st['name'], 'seats': {},
+                                        'inst': _empty_agg(td), 'north': _empty_agg(td),
+                                        'last': None})
+            g['name'], g['last'] = st['name'], td
+            for tag, d in st['seats'].items():
+                a = g['seats'].setdefault(tag, _empty_agg(td))
+                a['buy'] += d['buy']; a['sell'] += d['sell']; a['net'] = a['buy'] - a['sell']
+                a['last'] = td
+                a['daily'].append({'d': td, 'b': d['buy'], 's': d['sell']})
+                a['daily'] = a['daily'][-KEEP_DAILY:]
+            for k in ('inst', 'north'):
+                t = g[k]
+                t['buy'] += st[k]['buy']; t['sell'] += st[k]['sell']; t['net'] = t['buy'] - t['sell']
+                t['daily'].append({'d': td, 'b': st[k]['buy'], 's': st[k]['sell']})
+                t['daily'] = t['daily'][-KEEP_DAILY:]
+    ledger['stocks'] = stocks
+    ds = sorted(ledger['daily'])
+    ledger['since'] = ds[0] if ds else None
+    ledger['updated'] = ds[-1] if ds else None
 
 
 def _recent_net(agg, cutoff):
@@ -180,13 +174,10 @@ def score_stock(g, updated):
     upd = datetime.date.fromisoformat(updated)
     cutoff = (upd - datetime.timedelta(days=FRESH_DAYS)).isoformat()
     active = g['last'] >= cutoff
-
-    # 近期（窗口内）各席位净买
     rseat = {t: _recent_net(a, cutoff) for t, a in g['seats'].items()}
     buyers = [t for t, n in rseat.items() if n > 0]
     nb = len(buyers)
-    rinst = _recent_net(g['inst'], cutoff)
-    rnorth = _recent_net(g['north'], cutoff)
+    rinst, rnorth = _recent_net(g['inst'], cutoff), _recent_net(g['north'], cutoff)
     inst_ok, north_ok = rinst > 0, rnorth > 0
     recent_tot = sum(rseat.values())
 
@@ -199,13 +190,12 @@ def score_stock(g, updated):
     B = min(B, 20)
     C = 30 if (inst_ok and north_ok) else 18 if inst_ok else 12 if north_ok else 0
     d_str = 10 if recent_tot > 3e8 else 8 if recent_tot > 1e8 else 5 if recent_tot > 5e7 else 3
-    D = d_str + 10  # 进入评分即视为窗口内活跃
-
+    D = d_str + 10
     total = A + B + C + D
     triple = any(t in PREMIUM_TAGS for t in buyers) and nb >= 2 and (inst_ok or north_ok)
 
     if not active:
-        sig = '观察'          # 窗口内无上榜，不确认当前筹码，不发跟随信号
+        sig = '观察'
     elif recent_tot < 0:
         sig = '规避'
     elif total >= 80 and triple:
@@ -216,18 +206,17 @@ def score_stock(g, updated):
         sig = '规避'
     return {'score': total, 'sig': sig, 'active': active, 'buyers': buyers,
             'inst': inst_ok, 'north': north_ok, 'triple': triple,
-            'recent_net': recent_tot, 'rinst': rinst, 'cum_net': sum(
-                a['net'] for a in g['seats'].values())}
+            'recent_net': recent_tot, 'cum_net': sum(a['net'] for a in g['seats'].values())}
 
 
 def report(ledger):
     w = lambda x: round(x / 10000)
     rows = sorted(((c, g, score_stock(g, ledger['updated'])) for c, g in ledger['stocks'].items()),
                   key=lambda z: -z[2]['score'])
-    print('台账 %s ~ %s ｜ 个股 %d 只 ｜ 当前信号窗口=最近%d自然日\n'
-          % (ledger['since'], ledger['updated'], len(rows), FRESH_DAYS))
+    print('台账 %s ~ %s ｜ 快照 %d 日 ｜ 个股 %d 只 ｜ 信号窗口=最近%d自然日\n'
+          % (ledger['since'], ledger['updated'], len(ledger['daily']), len(rows), FRESH_DAYS))
 
-    print('===== 各重点席位 · 当前明面持仓（窗口内仍活跃且累计净买>0，万元）=====')
+    print('===== 各重点席位 · 当前明面持仓（窗口内活跃且累计净买>0，万元）=====')
     for tag in SEATS:
         holds = sorted(((c, g['seats'][tag]['net']) for c, g, s in rows
                        if s['active'] and tag in g['seats'] and g['seats'][tag]['net'] > 0),
@@ -247,30 +236,19 @@ def report(ledger):
         print('%-7s %-7s %4d %-6s %-20s %-8s %8d %8d %s'
               % (code, g['name'][:7], s['score'], s['sig'], '/'.join(s['buyers'])[:20],
                  fl or '无', w(s['recent_net']), w(s['cum_net']), '★三重' if s['triple'] else ''))
-
-    stale = [(c, g['name']) for c, g, s in rows if not s['active']]
-    print('\n观察（窗口内无上榜，明面筹码未确认兑现，不发当前信号）：%d 只，如 %s'
-          % (len(stale), '、'.join(n for _, n in stale[:8])))
+    stale = sum(1 for _, _, s in rows if not s['active'])
+    print('\n观察（窗口内无上榜，明面筹码未确认兑现）：%d 只' % stale)
 
 
 def main():
     args = sys.argv[1:]
     ledger = load_ledger()
-    if args and args[0] == 'backfill':
-        cur, end = datetime.date.fromisoformat(args[1]), datetime.date.fromisoformat(args[2])
-        while cur <= end:
-            td = cur.isoformat()
-            if td not in ledger['processed']:
-                day = fetch_day(td)
-                apply_day(ledger, td, day)
-                print('处理 %s：%d 只' % (td, len(day)))
-            cur += datetime.timedelta(days=1)
-    else:
-        td = args[0] if args else datetime.date.today().isoformat()
-        if td in ledger['processed']:
-            print('%s 已入账，跳过' % td)
-        else:
-            apply_day(ledger, td, fetch_day(td))
+    if not (args and args[0] == 'rebuild'):
+        td = args[0] if args and args[0][0].isdigit() else datetime.date.today().isoformat()
+        snap = fetch_day(td)
+        ledger['daily'][td] = snap          # 覆盖快照，可安全重跑
+        print('快照 %s：%d 只主板票' % (td, len(snap)))
+    rebuild(ledger)
     json.dump(ledger, open(LEDGER, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     report(ledger)
 
