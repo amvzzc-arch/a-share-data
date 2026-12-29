@@ -18,6 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(__file__))
 LEDGER = os.path.join(ROOT, 'state', 'seat_tracker.json')
 CODE_CACHE = os.path.join(ROOT, 'tools', '.seat_code_cache.json')
 FRESH_DAYS, KEEP_DAILY = 7, 15
+KLINE_CACHE = os.path.join(ROOT, 'state', '.kline_cache.json')
 
 SEATS = {
     '彩田路': ('溢价型', ['彩田路']),
@@ -209,9 +210,94 @@ def score_stock(g, updated):
             'recent_net': recent_tot, 'cum_net': sum(a['net'] for a in g['seats'].values())}
 
 
+def _ma(vals, n):
+    return round(sum(vals[-n:]) / n, 2) if len(vals) >= n else None
+
+
+def get_kline(code, asof):
+    """日K（前复权，约45根），按交易日缓存。"""
+    cache = json.load(open(KLINE_CACHE, encoding='utf-8')) if os.path.exists(KLINE_CACHE) else {}
+    e = cache.get(code)
+    if e and e.get('asof') == asof:
+        return e['rows']
+    pref = ('sh' if code[0] == '6' else 'sz') + code
+    url = ('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,day,,,45,qfq' % pref)
+    rows = []
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        d = json.load(urllib.request.urlopen(req, timeout=20))
+        k = d['data'][pref]
+        rows = k.get('qfqday') or k.get('day') or []
+    except Exception:
+        rows = []
+    cache[code] = {'asof': asof, 'rows': rows}
+    json.dump(cache, open(KLINE_CACHE, 'w', encoding='utf-8'), ensure_ascii=False)
+    return rows
+
+
+def analyze_position(code, asof):
+    """位置/打法适配：尊重盘面，回答这只票该追涨、低吸还是博弈超跌反弹。"""
+    rows = get_kline(code, asof)
+    if not rows or len(rows) < 10:
+        return None
+    op = [float(r[1]) for r in rows]
+    cl = [float(r[2]) for r in rows]
+    hi = [float(r[3]) for r in rows]
+    lo = [float(r[4]) for r in rows]
+    vol = [float(r[5]) for r in rows]
+    price, o, l, h = cl[-1], op[-1], lo[-1], hi[-1]
+    hi20 = max(hi[-20:])
+    dd = (hi20 - price) / hi20
+    body_lo, body_hi = min(o, price), max(o, price)
+    lower_shadow = (body_lo - l) / l if l > 0 else 0          # 下影线
+    upper_shadow = (h - body_hi) / body_hi if body_hi > 0 else 0
+    prev = cl[-2] if len(cl) > 1 else price
+    chg = (price - prev) / prev if prev else 0
+    is_yang = price > o
+    avg5v = sum(vol[-6:-1]) / 5 if len(vol) >= 6 else 1
+    volratio = vol[-1] / avg5v if avg5v > 0 else 1
+    ma5, ma10, ma20 = _ma(cl, 5), _ma(cl, 10), _ma(cl, 20)
+    base = cl[-21] if len(cl) >= 21 else cl[0]
+    gain30 = (price - base) / base if base else 0
+    stabilize = is_yang or lower_shadow >= 0.025              # 当日收阳或明显下影
+
+    if dd >= 0.25 and stabilize:
+        pos, play = '超跌反弹位', '超跌反弹低吸(企稳确认,严格止损不恋战)'
+    elif dd >= 0.25:
+        pos, play = '下跌中继', '不接飞刀/观望等止跌'
+    elif dd >= 0.10 and stabilize:
+        pos, play = '回踩低吸位', '回踩支撑/均价低吸'
+    elif dd >= 0.10:
+        pos, play = '回踩未企稳', '观望等企稳'
+    elif upper_shadow >= 0.04 and volratio >= 1.3:
+        pos, play = '高位风险位', '不追/防回落'
+    elif price >= hi20 * 0.95 and upper_shadow < 0.03:
+        pos, play = '强势/追涨位', '打板/扫板(弱势慎用,需强一致)'
+    else:
+        pos, play = '启动确认位', '启动确认低吸/扫板'
+
+    return {'pos': pos, 'play': play, 'dd': round(dd * 100, 1),
+            'chg': round(chg * 100, 2), 'is_yang': is_yang,
+            'lower_shadow': round(lower_shadow * 100, 2), 'volratio': round(volratio, 2),
+            'ma5': ma5, 'ma10': ma10, 'ma20': ma20,
+            'support': l, 'press': hi20, 'gain30': round(gain30 * 100, 1)}
+
+
+def enrich(ledger):
+    """计算评分与位置/打法，挂到每只票并随台账持久化。"""
+    asof = ledger['updated']
+    for code, g in ledger['stocks'].items():
+        sc = score_stock(g, asof)
+        g['_score'] = sc
+        if sc['active']:
+            g['position'] = analyze_position(code, asof)
+        else:
+            g.pop('position', None)
+
+
 def report(ledger):
     w = lambda x: round(x / 10000)
-    rows = sorted(((c, g, score_stock(g, ledger['updated'])) for c, g in ledger['stocks'].items()),
+    rows = sorted(((c, g, g['_score']) for c, g in ledger['stocks'].items()),
                   key=lambda z: -z[2]['score'])
     print('台账 %s ~ %s ｜ 快照 %d 日 ｜ 个股 %d 只 ｜ 信号窗口=最近%d自然日\n'
           % (ledger['since'], ledger['updated'], len(ledger['daily']), len(rows), FRESH_DAYS))
@@ -226,16 +312,32 @@ def report(ledger):
             for c, n in holds:
                 print('   %s %s 累计净 %d' % (c, ledger['stocks'][c]['name'], w(n)))
 
-    print('\n===== 当前活跃 · 重叠合力股（统一评分，万元）=====')
-    print('%-7s %-7s %4s %-6s %-20s %-8s %8s %8s'
-          % ('代码', '名称', '评分', '信号', '近期净买席位', '机构/北向', '近期净买', '累计净买'))
+    print('\n===== 当前活跃 · 合力股（席位评分 × 位置/打法，万元）=====')
+    print('%-7s %-7s %4s %-6s %-9s %6s %-18s %-7s'
+          % ('代码', '名称', '评分', '信号', '位置', '回撤%', '净买席位', '机构/北向'))
+    detail = []
     for code, g, s in rows:
         if not s['active']:
             continue
+        p = g.get('position')
+        pos = p['pos'] if p else '-'
+        dd = ('%s' % p['dd']) if p else '-'
         fl = ('机构' if s['inst'] else '') + ('/北向' if s['north'] else '')
-        print('%-7s %-7s %4d %-6s %-20s %-8s %8d %8d %s'
-              % (code, g['name'][:7], s['score'], s['sig'], '/'.join(s['buyers'])[:20],
-                 fl or '无', w(s['recent_net']), w(s['cum_net']), '★三重' if s['triple'] else ''))
+        print('%-7s %-7s %4d %-6s %-9s %6s %-18s %-7s %s'
+              % (code, g['name'][:7], s['score'], s['sig'], pos, dd,
+                 '/'.join(s['buyers'])[:18], fl or '无', '★三重' if s['triple'] else ''))
+        if p and s['sig'] in ('强跟随', '谨慎低吸'):
+            detail.append((code, g, s, p))
+
+    print('\n--- 强跟随/谨慎票 · 打法与关键价位（精确异动另跑 abnormal_monitor，板块成色核对公告）---')
+    for code, g, s, p in detail:
+        print('● %s %s（%s %d分）%s' % (code, g['name'], s['sig'], s['score'],
+              '★三重确认' if s['triple'] else ''))
+        print('   打法：%s' % p['play'])
+        print('   支撑 %s / 压力 %s ｜ 30日累计 %s%% ｜ 当日 %s%% 下影%s%% 量比%s'
+              % (p['support'], p['press'], p['gain30'], p['chg'], p['lower_shadow'], p['volratio']))
+        print('   均线 MA5=%s MA10=%s MA20=%s' % (p['ma5'], p['ma10'], p['ma20']))
+
     stale = sum(1 for _, _, s in rows if not s['active'])
     print('\n观察（窗口内无上榜，明面筹码未确认兑现）：%d 只' % stale)
 
@@ -249,6 +351,7 @@ def main():
         ledger['daily'][td] = snap          # 覆盖快照，可安全重跑
         print('快照 %s：%d 只主板票' % (td, len(snap)))
     rebuild(ledger)
+    enrich(ledger)
     json.dump(ledger, open(LEDGER, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     report(ledger)
 

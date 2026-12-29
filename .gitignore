@@ -8,3 +8,9 @@ __pycache__/
 
 # 腾讯日K本地缓存（限流兜底，每台机器本地生成）
 tools/cache_daily/
+
+# 席位/名称本地缓存与系统文件（每台机器本地生成）
+state/.kline_cache.json
+tools/.seat_code_cache.json
+state/.stock_names.json
+.DS_Store
