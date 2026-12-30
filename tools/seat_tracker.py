@@ -436,6 +436,57 @@ def seat_detail_view(code, asof=None):
             'overlap': overlap, 'asof': asof}
 
 
+def seat_portfolio_view(asof=None, lookback=5):
+    """以席位为中心的当前持仓组合（2026-12-31 拍板）。
+
+    修正旧口径把整个台账窗口（约 3 个月）净买>0 都算“仍持有”、严重高估当前持仓
+    的问题：龙虎榜只披露前5，未上榜退出不可见，故以最近 lookback 个交易日有无
+    上榜动作来区分——
+      current 当前明面持仓：窗口内有动作且累计净买>0；
+      exited  近期退出/兑现：窗口内有动作且净卖出或买卖对冲；
+      近窗口无动作的更早记录不臆测是否仍持有（在 dormant 口径里只计数不展开）。
+    另汇总 overlap：当前被 ≥2 个重点席位共同持有的票。金额单位万元。
+    """
+    led = load_ledger()
+    asof = asof or led['updated']
+    win = set(sorted(led['daily'].keys())[-lookback:])
+    out = {}
+    for tag in SEATS:
+        current, exited, dormant = [], [], 0
+        for code, g in led['stocks'].items():
+            if tag not in g['seats']:
+                continue
+            a = g['seats'][tag]
+            acted = [x for x in a['daily']
+                     if x['d'] in win and (x['b'] > 0 or x['s'] > 0)]
+            if not acted:
+                if a['net'] > 0:
+                    dormant += 1
+                continue
+            rec = {'code': code, 'name': g['name'], 'buy': _wan(a['buy']),
+                   'sell': _wan(a['sell']), 'net': _wan(a['net']),
+                   'last': a['last'],
+                   'recent': [{'date': x['d'], 'buy': _wan(x['b']),
+                               'sell': _wan(x['s'])} for x in acted]}
+            (current if a['net'] > 0 else exited).append(rec)
+        current.sort(key=lambda r: -r['net'])
+        exited.sort(key=lambda r: r['net'])
+        out[tag] = {'style': SEATS[tag][0], 'current': current,
+                    'exited': exited, 'dormant': dormant}
+
+    hold_map = {}
+    for tag, d in out.items():
+        for r in d['current']:
+            hold_map.setdefault(r['code'], {'name': r['name'], 'seats': []})
+            hold_map[r['code']]['seats'].append(tag)
+    overlap = [{'code': c, 'name': v['name'], 'seats': sorted(v['seats']),
+                'count': len(v['seats'])}
+               for c, v in hold_map.items() if len(v['seats']) >= 2]
+    overlap.sort(key=lambda x: (-x['count'], x['code']))
+    return {'asof': asof, 'window': sorted(win),
+            'seats': out, 'overlap': overlap}
+
+
 def report(ledger):
     w = lambda x: round(x / 10000)
     rows = sorted(((c, g, g['_score']) for c, g in ledger['stocks'].items()),
