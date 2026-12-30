@@ -295,6 +295,52 @@ def enrich(ledger):
             g.pop('position', None)
 
 
+def _wan(x):
+    return round(x / 10000)
+
+
+def seat_holdings_view(ledger):
+    """买卖双向持仓反推（2026-12-30 拍板）。
+
+    对每个重点席位，逐票列台账区间内累计买入/卖出/净额（万元），分三态：
+      hold   仍持有：净>0 且净额占买入≥10%；
+      closed 基本兑现：|净|/买入<10%，绝大部分筹码已卖出（买卖基本对冲）；
+      reduce 净卖出：净<0 且占比≥10%，或窗口内仅见卖出（更早买入不可见）。
+    数据边界：仅龙虎榜前5可见、且只统计台账区间（since 起）；窗口外的底仓与
+    未上榜交易不可见，故"明面持仓"为近似推断，非席位真实全部持仓。
+    """
+    stocks = ledger['stocks']
+    view = {}
+    for tag in SEATS:
+        hold, closed, reduce = [], [], []
+        for code, g in stocks.items():
+            if tag not in g['seats']:
+                continue
+            a = g['seats'][tag]
+            b, s, n = a['buy'], a['sell'], a['net']
+            if b == 0 and s == 0:
+                continue
+            rec = {'code': code, 'name': g['name'], 'buy': _wan(b),
+                   'sell': _wan(s), 'net': _wan(n)}
+            if b == 0 and s > 0:
+                rec['note'] = '窗口内仅见卖出，更早底仓不可见'
+                reduce.append(rec)
+                continue
+            ratio = abs(n) / b if b else 1.0
+            if n > 0 and ratio >= 0.10:
+                hold.append(rec)
+            elif n < 0 and ratio >= 0.10:
+                reduce.append(rec)
+            else:
+                closed.append(rec)
+        hold.sort(key=lambda r: -r['net'])
+        reduce.sort(key=lambda r: r['net'])
+        closed.sort(key=lambda r: -r['buy'])
+        view[tag] = {'style': SEATS[tag][0], 'hold': hold,
+                     'closed': closed, 'reduce': reduce}
+    return view
+
+
 def report(ledger):
     w = lambda x: round(x / 10000)
     rows = sorted(((c, g, g['_score']) for c, g in ledger['stocks'].items()),
@@ -302,15 +348,21 @@ def report(ledger):
     print('台账 %s ~ %s ｜ 快照 %d 日 ｜ 个股 %d 只 ｜ 信号窗口=最近%d自然日\n'
           % (ledger['since'], ledger['updated'], len(ledger['daily']), len(rows), FRESH_DAYS))
 
-    print('===== 各重点席位 · 当前明面持仓（窗口内活跃且累计净买>0，万元）=====')
+    print('===== 各重点席位 · 买卖双向持仓反推（累计买/卖/净，万元）=====')
+    hv = seat_holdings_view(ledger)
     for tag in SEATS:
-        holds = sorted(((c, g['seats'][tag]['net']) for c, g, s in rows
-                       if s['active'] and tag in g['seats'] and g['seats'][tag]['net'] > 0),
-                      key=lambda z: -z[1])
-        if holds:
-            print('【%s·%s】' % (tag, SEATS[tag][0]))
-            for c, n in holds:
-                print('   %s %s 累计净 %d' % (c, ledger['stocks'][c]['name'], w(n)))
+        v = hv[tag]
+        if not (v['hold'] or v['closed'] or v['reduce']):
+            continue
+        print('【%s·%s】仍持有 %d ｜ 基本兑现 %d ｜ 净卖出 %d'
+              % (tag, v['style'], len(v['hold']), len(v['closed']), len(v['reduce'])))
+        for r in v['hold']:
+            print('   持 %s %s 买%d 卖%d 净%d' % (r['code'], r['name'], r['buy'], r['sell'], r['net']))
+        for r in v['reduce']:
+            extra = '（%s）' % r['note'] if r.get('note') else ''
+            print('   减 %s %s 买%d 卖%d 净%d%s' % (r['code'], r['name'], r['buy'], r['sell'], r['net'], extra))
+        if v['closed']:
+            print('   兑 %s' % '、'.join('%s%s' % (r['code'], r['name']) for r in v['closed']))
 
     print('\n===== 当前活跃 · 合力股（席位评分 × 位置/打法，万元）=====')
     print('%-7s %-7s %4s %-6s %-9s %6s %-18s %-7s'
