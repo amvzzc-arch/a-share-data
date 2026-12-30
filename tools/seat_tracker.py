@@ -341,6 +341,47 @@ def seat_holdings_view(ledger):
     return view
 
 
+def three_day_view(td):
+    """仅 3 日口径辅助视图（2026-12-31 拍板）。
+
+    收集当日龙虎榜中“连续三个交易日”累计口径的记录，单独按票聚合，
+    不混入单日累计（fetch_day 剔除的正是这部分）。重点席位打标签、
+    非重点席位保留营业部全称；机构/北向单列。金额为 3 日累计、非单日。
+    """
+    raw = []
+    for rpt, side in [('RPT_BILLBOARD_DAILYDETAILSBUY', 'buy'),
+                      ('RPT_BILLBOARD_DAILYDETAILSSELL', 'sell')]:
+        for x in api(rpt, "(TRADE_DATE>='%s')(TRADE_DATE<='%s')" % (td, td)):
+            if is_3day(x['EXPLANATION']) and is_main(x['SECURITY_CODE']):
+                raw.append((x, side))
+    names = get_names(sorted({x['SECURITY_CODE'] for x, _ in raw}))
+    out = {}
+    for x, side in raw:
+        code = x['SECURITY_CODE']; nm = names.get(code, code)
+        if 'ST' in nm:
+            continue
+        stt = out.setdefault(code, {'name': nm, 'seats': {},
+                                    'inst': {'buy': 0, 'sell': 0},
+                                    'north': {'buy': 0, 'sell': 0}})
+        amt = x.get('BUY') or x.get('SELL') or 0
+        dept, dcode = x['OPERATEDEPT_NAME'], str(x['OPERATEDEPT_CODE'])
+        if '机构专用' in dept:
+            stt['inst'][side] += amt
+        elif '股通' in dept:
+            stt['north'][side] += amt
+        else:
+            tag = code2tag().get(dcode) or name2tag(dept)
+            key = tag if tag else dept
+            d = stt['seats'].setdefault(key, {'buy': 0, 'sell': 0, 'focus': bool(tag)})
+            d[side] = max(d[side], amt)
+    for code, stt in out.items():
+        for d in stt['seats'].values():
+            d['net'] = d['buy'] - d['sell']
+        for k in ('inst', 'north'):
+            stt[k]['net'] = stt[k]['buy'] - stt[k]['sell']
+    return out
+
+
 def report(ledger):
     w = lambda x: round(x / 10000)
     rows = sorted(((c, g, g['_score']) for c, g in ledger['stocks'].items()),
