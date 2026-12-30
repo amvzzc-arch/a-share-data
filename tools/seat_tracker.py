@@ -382,6 +382,60 @@ def three_day_view(td):
     return out
 
 
+def _flow_timeline(daily):
+    return [{'date': x['d'], 'buy': _wan(x['b']), 'sell': _wan(x['s'])}
+            for x in daily]
+
+
+def seat_detail_view(code, asof=None):
+    """单票席位深度视图（2026-12-31 拍板）：买卖时间线 + 持仓反推 + 买入重叠度。
+
+    时间精确到龙虎榜交易日（盘中时点龙虎榜不披露）；金额单位万元。
+    """
+    led = load_ledger()
+    if code not in led['stocks']:
+        return None
+    g = led['stocks'][code]
+    asof = asof or led['updated']
+    sc = score_stock(g, asof)
+    pos = analyze_position(code, asof)
+
+    seats = []
+    for tag, a in g['seats'].items():
+        b, s, n = a['buy'], a['sell'], a['net']
+        ratio = abs(n) / b if b else 1.0
+        if b == 0 and s > 0:
+            state = '净卖出（更早底仓不可见）'
+        elif n > 0 and ratio >= 0.10:
+            state = '仍持有'
+        elif n < 0 and ratio >= 0.10:
+            state = '净卖出'
+        else:
+            state = '基本兑现'
+        seats.append({'tag': tag, 'style': SEATS[tag][0], 'first': a['first'],
+                      'last': a['last'], 'buy': _wan(b), 'sell': _wan(s),
+                      'net': _wan(n), 'state': state,
+                      'timeline': _flow_timeline(a['daily'])})
+    seats.sort(key=lambda x: -x['net'])
+
+    def block(x):
+        return {'buy': _wan(x['buy']), 'sell': _wan(x['sell']),
+                'net': _wan(x['net']), 'timeline': _flow_timeline(x.get('daily', []))}
+
+    day_buyers = {}
+    for tag, a in g['seats'].items():
+        for x in a['daily']:
+            if x['b'] > 0:
+                day_buyers.setdefault(x['d'], []).append(tag)
+    overlap = [{'date': d, 'seats': sorted(tags), 'count': len(tags)}
+               for d, tags in sorted(day_buyers.items())]
+
+    return {'code': code, 'name': g['name'], 'score': sc, 'position': pos,
+            'seats': seats, 'inst': block(g['inst']), 'north': block(g['north']),
+            'buyer_count': len(sc['buyers']), 'buyers': sc['buyers'],
+            'overlap': overlap, 'asof': asof}
+
+
 def report(ledger):
     w = lambda x: round(x / 10000)
     rows = sorted(((c, g, g['_score']) for c, g in ledger['stocks'].items()),
